@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.1] - 2026-08-22
+
+**The CI/CD guide told you to install pyve with a flag v3 rejects.** Documentation only — no behavior change.
+
+### Fixed
+
+- **Every pyve install step in the CI/CD guide used the retired `pyve.sh --install` form** (Story P.ap, [#72](https://github.com/pointmatic/pyve/issues/72)) — all 13 occurrences, across every GitHub Actions, GitLab CI, and Docker example. `pyve.sh` hard-errors on `--install` with a pointer to `self install`, so each example failed at its first step. Corrected to `pyve.sh self install`. Relatedly, `backends.md` used the pre-v3 positional form `pyve init 3.11` (v3 takes no positional arguments) in three examples, now `pyve init --python-version 3.11`, and referred to a `pyve init --update` that does not exist.
+- **Every venv CI example installed one Python version and silently pinned another** (Story P.ap) — `pyve init` seeds its version from pyve's own default and never reads an existing `.tool-versions` / `.python-version`, so `asdf install python 3.11.7` followed by a bare `pyve init` pinned the default (`3.14.6`) and rebuilt *that* from source. The matrix examples were affected the same way: `${{ matrix.python-version }}` never reached pyve, so the axis had no effect on the venv backend. Every venv workflow step now passes `--python-version` explicitly, and the guide explains why the flag is mandatory in a non-interactive run — interactively the wizard prompts from the manager's installed list, which is why this never surfaces locally.
+- **Two venv examples had no version manager at all** (Story P.ap) — the GitLab "Basic Venv Pipeline" (`ubuntu:latest`) and the venv Dockerfile (`python:3.11-slim`) installed neither asdf nor pyenv, so both failed at `pyve init` with the very error the guide now documents. Both are rebased onto pyenv, registering the base image's own interpreter instead of compiling a second one.
+- **The venv backend's version-manager requirement is now stated, not just implied** (Story P.ap) — the CI guide showed asdf steps in its venv examples and no asdf step in its micromamba examples, leaving the dependency inferable only from the shape of the YAML. A reader who substitutes `actions/setup-python` gets a working `python` that pyve still rejects, because pyve queries a *version manager* and never falls back to `PATH`. The guide now has a Prerequisites section saying so outright, a Best Practices entry, two troubleshooting entries keyed to the actual error text, and the same one-line statement in the Getting Started prerequisites and the backends guide's venv section.
+
+### Added
+
+- **A pyenv CI workflow, using register-don't-compile** (Story P.ap) — the guide had no pyenv example at all, though pyve detects pyenv with a bare `command -v pyenv` and needs no plugin step for it, unlike asdf. The new example also skips the from-source CPython build every existing example pays for: pyenv treats any directory under `$PYENV_ROOT/versions/` as an installed version, so symlinking an interpreter that `actions/setup-python` already fetched satisfies pyve's check immediately. That pairing turns "setup-python is not sufficient" into a supported pattern rather than a dead end.
+
 ## [3.3.0] - 2026-08-12
 
 **Tab completion for `project-guide` actually registers now.** The block pyve appends to your shell rc had never worked on a Homebrew install — two independent defects, both silent. *(Version deliberately unassigned: this is one part of a broader "a pyve-provisioned project-guide doesn't act installed" problem still being scoped; the release ships once that is resolved whole.)*

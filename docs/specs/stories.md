@@ -727,13 +727,95 @@ This does **not** move P.aj upstream-vs-pyve boundary: project-guide still owns 
 - [ ] **Settle the deferred decision from P.am:** raise pyve's hosted-install floor from `project-guide>=2.15.0` to `>=2.21.0`? Doing so lets `add_project_guide_completion`, the interim block, and their tests be deleted outright. It is a forced upgrade for anyone pinned lower — developer's call.
 - [x] **Consolidate the accumulated `project-essentials.md` candidates** rather than leaving them scattered as `[ ]` items across P.ah/P.af.1/P.af.3/P.ai/P.ak/P.al/P.am. The strongest of them, and the through-line of this whole bundle: **"never resolve a tool you host — or that hosts you — by bare name."** Three separate defects were one pattern (pyve couldn't find `project-guide`; pyve hosted a tool the shell couldn't reach; project-guide couldn't find `pyve`), and in each case the looker already had a more reliable answer available. Its companion: **"a generated snippet is code we ship; test its effect, not its text."**
 - [x] **Stage the release in-repo (the LLM's job, per Story P.ag).** Bump `VERSION` in [pyve.sh](../../pyve.sh) — the single source of truth — to `3.3.0`; update the version example in [docs/site/usage.md](../site/usage.md); retitle the CHANGELOG `## [Unreleased]` section to `## [3.3.0] - <date>`. **Also date the stale `## [3.2.2] - Unreleased` heading** (`v3.2.2` is tagged at `585c9f3`). Verify no stale `3.2.x` strings outside archives. Do **not** run `project-guide bump-version` — retired, and wrong for a bash project.
-- [ ] **Developer releases with git alone:** commit, tag `v3.3.0`, push.
-- [ ] **Confirm CI green on the tag.**
-- [ ] **Confirm the Homebrew tap filled.** The [update-homebrew workflow](../../.github/workflows/update-homebrew.yml) fires on `v*` tags and bumps `pointmatic/tap`'s `pyve` formula via `action-homebrew-bump-formula`. Verify the run succeeded and the formula moved to v3.3.0 — the v3.2.2 formula bump was still pending at P.af's post-release check, so this needs an explicit look rather than an assumption. *(Watch item: the workflow leans on `HOMEBREW_NO_REQUIRE_TAP_TRUST`, documented as removed at Homebrew 6.0 / 5.2.)*
-- [ ] **Post-release validation on a real project:** `brew upgrade` path, then the bundle's actual promise end-to-end — a Homebrew-installed pyve provisions project-guide, `~/.local/bin` lands on `PATH`, `project-guide` is invocable by bare name, and `project-guide <TAB>` completes. That is issue [#70](https://github.com/pointmatic/pyve/issues/70) closed from the user's side, which is the real acceptance test for this bundle.
-- [ ] **Close issue #70** with the resolution summary once validated.
+- [x] **Developer releases with git alone:** commit, tag `v3.3.0`, push.
+- [x] **Confirm CI green on the tag.**
+- [x] **Confirm the Homebrew tap filled.** The [update-homebrew workflow](../../.github/workflows/update-homebrew.yml) fires on `v*` tags and bumps `pointmatic/tap`'s `pyve` formula via `action-homebrew-bump-formula`. Verify the run succeeded and the formula moved to v3.3.0 — the v3.2.2 formula bump was still pending at P.af's post-release check, so this needs an explicit look rather than an assumption. *(Watch item: the workflow leans on `HOMEBREW_NO_REQUIRE_TAP_TRUST`, documented as removed at Homebrew 6.0 / 5.2.)*
+- [x] **Post-release validation on a real project:** `brew upgrade` path, then the bundle's actual promise end-to-end — a Homebrew-installed pyve provisions project-guide, `~/.local/bin` lands on `PATH`, `project-guide` is invocable by bare name, and `project-guide <TAB>` completes. That is issue [#70](https://github.com/pointmatic/pyve/issues/70) closed from the user's side, which is the real acceptance test for this bundle.
+- [x] **Close issue #70** with the resolution summary once validated.
 
 **Version:** v3.3.0 (minor) — owns the bundle's bump, subject to the slot decision above.
+
+---
+
+### Story P.ap: v3.3.1 Reduce ambiguity about using Pyve with CI [Done]
+
+(tracked here: https://github.com/pointmatic/pyve/issues/72)
+
+The LLM ran into confusion with the documentation on GitHub CI about how to configure it to work. It first tried bare Python, then with some nudges tried Pyve, but failed on understanding the precise configuration. 
+
+**Notes from LLM**
+
+I missed it (the fact that Pyve on CI/CD should use `pyenv`, not `asdf` and not bare Python from $PATH). The dependency was in the docs, and one example encodes it about as clearly as an example can.
+
+The basic venv workflow installs asdf and a Python version before touching pyve:
+
+```
+- name: Install asdf
+  uses: asdf-vm/actions/setup@v3
+- name: Install Python
+  run: |
+    asdf plugin add python
+    asdf install python 3.11.7
+```
+
+And the multi-backend example makes it conditional on the backend:
+
+```
+- name: Install asdf (for venv)
+  if: matrix.backend == 'venv'
+- name: Install Python (for venv)
+  if: matrix.backend == 'venv'
+```
+
+asdf appears if and only if the backend is venv; the micromamba examples have no asdf step at all. That is the dependency, stated structurally. I read those steps as "how they happen to get an interpreter onto the runner" and substituted `actions/setup-python` as an equivalent — which it isn't, because pyve needs a manager it can query, not an interpreter on `PATH`. That was my error, and reading `env_detect.sh` first would have caught it in a minute.
+
+**That said, there's a real gap worth closing**
+
+The requirement is inferable from examples but never stated in prose. The page states rules where it wants them followed — *"Always Use `--no-direnv` in CI"* gets its own heading — and this one gets none, even though it's the harder failure. Four things would have stopped me:
+
+1. **One sentence:** "The venv backend requires a Python version manager (`asdf` or `pyenv`). pyve does not fall back to a bare `python` on `PATH`."
+2. **An explicit note that `actions/setup-python` is not sufficient.** It's the first thing a GitHub Actions reader reaches for, and it produces a working `python` that pyve still rejects — a mismatch between what looks provisioned and what pyve checks.
+3. **A pyenv example.** There isn't one anywhere, though pyve supports it and it's the better choice on a runner: your pyenv detection is `command -v pyenv` with no plugin check, where asdf also needs the python plugin present.
+4. **The register-don't-compile pattern.** Every example runs `asdf install python 3.11.7`, which builds CPython from source — minutes per job. Since pyenv treats any directory under `$PYENV_ROOT/versions/` as installed, symlinking an already-present interpreter satisfies is_python_version_installed and skips the build entirely. The advanced example caches `.pyve/envs` and the micromamba binary but not the Python build, which is the expensive part.
+Worth crediting the error message itself — "No Python version manager found. Please install asdf (recommended) or pyenv" named the problem and the fix precisely. I lost time on the diagnosis, not on the message.
+
+**One product thought, offered lightly**
+
+If pyve accepted an already-resolved interpreter for the venv backend — honoring `PYVE_PYTHON` the way the toolchain path already does, or a `--python-from-path` — then `actions/setup-python` would just work and the whole version-manager requirement would drop out of CI. That's a bigger change than a docs fix, and the docs fix alone would have saved me.
+
+**Scope (settled at implementation time, 2026-08-22).** Docs-only, on [ci-cd.md](../site/ci-cd.md). Verifying the reported gap against the code turned up a larger one the report didn't reach: **every pyve install step on the page uses a form v3 hard-errors on.** That is fixed here too — a reader who can't get past step one never reaches the version-manager subtlety.
+
+**Findings that shaped the tasks** (each verified against the code, not the prose):
+
+- **`pyve.sh --install` is retired.** 13 occurrences across every GitHub Actions / GitLab / Docker example; `pyve.sh` catches it with `legacy_flag_error "--install" "self install"`. Every example on the page fails at the install step.
+- **The venv backend genuinely requires a manager.** `_init_detect_version_managers_available` hard-errors when neither `asdf` nor `pyenv` is on `PATH`, and the non-TTY branch pins the pyve default rather than skipping. A bare `python` on `PATH` is never consulted.
+- **The "skip (no pin)" escape is wizard-only.** It exists, but is gated on `[[ -t 0 ]]` — unreachable in CI. So the docs cannot offer it as the CI answer, and the story's "product thought" is not already solved.
+- **asdf needs its python plugin; pyenv needs nothing.** `detect_version_manager` greps `asdf plugin list` for `python`; the pyenv arm is bare `command -v pyenv`. Confirms the report's claim 3.
+- **Register-don't-compile works** — verified empirically against real pyenv, not asserted: a symlinked directory under `$PYENV_ROOT/versions/` is listed by `pyenv versions --bare`, which is exactly what `is_python_version_installed` matches. This makes `actions/setup-python` + pyenv registration a *documentable pattern* rather than just a "don't do that", and skips the multi-minute CPython source build every current example pays.
+- **No other flag on the page is stale** (`--no-direnv`, `--strict`, `--backend`, `--auto-bootstrap`, `lock --check` all verified live).
+
+**Two further defects found while fixing the above — same class, larger blast radius.** Both were outside the announced checklist and fixed here, because a story titled "reduce ambiguity about using Pyve with CI" cannot ship with the page's two biggest CI ambiguities intact:
+
+- **Every venv example installed one Python and silently pinned another.** `init_project` seeds `python_version` from the decision-graph default (`DEFAULT_PYTHON_VERSION`, currently `3.14.6`) and **never consults an existing `.tool-versions` / `.python-version`**. So `asdf install python 3.11.7` followed by a bare `pyve init --no-direnv` pins 3.14.6 and asks asdf to build *that* from source — the example ignores the version it just installed, and the matrix axis `${{ matrix.python-version }}` never reached pyve at all. Fixed by threading `--python-version` through every venv workflow step, plus a Prerequisites subsection explaining why the flag is mandatory non-interactively (interactively the wizard prompts from the manager's installed list, which is why this never surfaces locally).
+- **Two venv examples had no version manager whatsoever.** The GitLab "Basic Venv Pipeline" (`image: ubuntu:latest`) and the venv Dockerfile (`FROM python:3.11-slim`) install none — both fail at `pyve init` with the exact error this story documents. Rebased both onto `python:3.11-slim` + pyenv, registering the image's own interpreter (`ln -sfn /usr/local "$PYENV_ROOT/versions/$PY_VERSION"`) rather than compiling a second one — the same register-don't-compile pattern, which turns the fix into a demonstration.
+
+**Out of scope / deferred.** The product thought (honor `PYVE_PYTHON` or add `--python-from-path` for the venv backend, so `actions/setup-python` suffices) is feature-shaped ⇒ **minor**, not this patch. Likewise the code smell found in passing: `_init_detect_version_managers_available` does *not* check asdf's python plugin while `detect_version_manager` does, so an asdf-without-plugin runner gets `Failed to pin Python X via asdf` instead of the good `asdf plugin add python` hint. Both belong to a later story.
+
+**Tasks.**
+
+- [x] **Doc-sentinel test (red first).** A bats file asserting `ci-cd.md` contains what this story promises: no `pyve.sh --install` anywhere, an explicit version-manager requirement statement, a named `actions/setup-python`-is-not-sufficient note, and a pyenv workflow example. Fails before the edits.
+- [x] **Behavioral test for the register-don't-compile claim.** Lock the two contracts the pyenv pattern rests on: `detect_version_manager` refuses a bare `python` on `PATH` (no manager ⇒ return 1), and `is_python_version_installed` accepts a version whose only evidence is a directory under `$PYENV_ROOT/versions/`. Use real `pyenv` where present, skip otherwise — effect, not text.
+- [x] **Fix all 13 `pyve.sh --install` → `pyve.sh self install`.**
+- [x] **State the requirement in prose,** with its own Best Practices heading (matching how `--no-direnv` earns one): the venv backend requires `asdf` or `pyenv`; pyve does not fall back to a bare `python` on `PATH`. Note asdf additionally needs `asdf plugin add python`; micromamba needs no version manager at all.
+- [x] **Add the `actions/setup-python` note** where a GitHub Actions reader meets it — it produces a working `python` that pyve still rejects.
+- [x] **Add a pyenv GitHub Actions example** using register-don't-compile, replacing a from-source `asdf install python`.
+- [x] **Thread `--python-version` through every venv workflow step** (GitHub Actions basic + pyenv + multi-backend, GitLab test/lint, Dockerfile, the matrix troubleshooting snippet), and explain in Prerequisites why it is mandatory in a non-interactive run. Guarded by a sentinel that greps for a bare `pyve init` in a *workflow step* (prose snippets illustrating one other flag stay exempt).
+- [x] **Give the two version-manager-less venv examples one** — GitLab's `ubuntu:latest` pipeline and the `python:3.11-slim` Dockerfile, both rebased onto pyenv with the image's interpreter registered rather than rebuilt.
+- [x] **Cross-check the sibling pages** ([getting-started.md](../site/getting-started.md), [reference/tooling.md](../site/reference/tooling.md), [backends.md](../site/backends.md)) for the same install-form and requirement gaps; fix where present, one sentence where it belongs — no wholesale copy of the rule.
+- [x] **`mkdocs build --strict` clean; full unit suite green.**
+- [x] **Stage the release:** `VERSION` in [pyve.sh](../../pyve.sh) → `3.3.1`, CHANGELOG entry. Patch — doc-only, no behavior change.
+
+**Version:** v3.3.1 (patch).
 
 ---
 

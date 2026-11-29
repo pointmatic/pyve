@@ -7,6 +7,7 @@ This guide provides comprehensive examples for integrating Pyve into CI/CD pipel
 
 ## Table of Contents
 
+- [Prerequisites](#prerequisites)
 - [GitHub Actions](#github-actions)
 - [GitLab CI](#gitlab-ci)
 - [Docker](#docker)
@@ -14,9 +15,45 @@ This guide provides comprehensive examples for integrating Pyve into CI/CD pipel
 - [Best Practices](#best-practices)
 - [Troubleshooting](#troubleshooting)
 
+## Prerequisites
+
+### The venv backend requires a Python version manager
+
+**The venv backend requires a Python version manager — `asdf` or `pyenv`. Pyve does not fall back to a bare `python` on `PATH`.**
+
+Pyve pins a Python version through a manager it can query; it never adopts whatever interpreter happens to be on `PATH`. With neither manager installed, `pyve init` stops before creating anything:
+
+```
+No Python version manager found.
+Please install asdf (recommended) or pyenv
+```
+
+Two consequences worth stating plainly, because both look like they should work:
+
+!!! warning "`actions/setup-python` is not sufficient on its own"
+    It is the first thing a GitHub Actions author reaches for, and it produces a perfectly good `python` on `PATH` — which pyve still rejects, because an interpreter is not a manager. You can keep using it (it is the fastest way to *get* an interpreter onto a runner), but you must then register that interpreter with pyenv — see [Venv Workflow with pyenv](#venv-workflow-with-pyenv) below.
+
+!!! note "asdf additionally needs its Python plugin"
+    Pyve accepts `asdf` only when `asdf plugin list` contains `python`; without it, pyve warns and falls through to pyenv. Always pair `asdf` with `asdf plugin add python`. `pyenv` needs no plugin step — pyve detects it with a bare `command -v pyenv`, which makes it the lighter choice on a runner.
+
+**The micromamba backend has no such requirement.** It brings its own Python, so no version manager is involved — which is why the micromamba examples below have no asdf or pyenv step at all.
+
+### Pass `--python-version` explicitly in CI
+
+`pyve init` does **not** adopt a version you installed a step earlier, and it does not read an existing `.tool-versions` / `.python-version` to decide what to pin. Without `--python-version` it pins **pyve's own default** — and then asks the version manager to install *that*, which on asdf or a stock pyenv means a from-source CPython build of a version you did not ask for.
+
+```yaml
+- run: asdf install python 3.11.7
+- run: pyve init --python-version 3.11.7 --no-direnv   # not just `pyve init`
+```
+
+Interactively this is invisible: the wizard prompts you with the versions your manager already has. Non-interactive runs get no prompt, so the flag is the only way to say which version you meant. The same applies to a matrix axis — `${{ matrix.python-version }}` has no effect on the venv backend unless it reaches `pyve init`.
+
 ## GitHub Actions
 
 ### Basic Venv Workflow
+
+The asdf steps below are **required**, not incidental — they are how pyve gets a version manager to pin against. Substituting `actions/setup-python` here does not work; see [Prerequisites](#the-venv-backend-requires-a-python-version-manager).
 
 ```yaml
 name: Test with Venv
@@ -28,9 +65,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       
+      # Required: pyve's venv backend pins Python through a version manager.
       - name: Install asdf
         uses: asdf-vm/actions/setup@v3
       
+      # `asdf plugin add python` is required — pyve rejects asdf without it.
+      # Note this compiles CPython; see the pyenv workflow below to skip that.
       - name: Install Python
         run: |
           asdf plugin add python
@@ -39,10 +79,12 @@ jobs:
       - name: Install Pyve
         run: |
           git clone https://github.com/pointmatic/pyve.git /tmp/pyve
-          /tmp/pyve/pyve.sh --install
+          /tmp/pyve/pyve.sh self install
       
+      # --python-version is required to use the version installed above.
+      # Without it pyve pins its own default and installs THAT instead.
       - name: Initialize environment
-        run: pyve init --no-direnv
+        run: pyve init --python-version 3.11.7 --no-direnv
       
       - name: Install dependencies
         run: pyve run pip install -r requirements.txt
@@ -53,6 +95,68 @@ jobs:
       - name: Check environment
         run: pyve check
 ```
+
+### Venv Workflow with pyenv
+
+`pyenv` is usually the better choice on a runner: pyve detects it with a bare `command -v pyenv` (no plugin step), and — because pyenv treats **any directory under `$PYENV_ROOT/versions/` as an installed version** — you can register an interpreter you already have instead of building CPython from source.
+
+That last point matters for job time. `asdf install python 3.11.7` compiles CPython, which costs minutes on every job. Symlinking an already-present interpreter into `$PYENV_ROOT/versions/` satisfies pyve's installed-version check immediately:
+
+```yaml
+name: Test with Venv (pyenv)
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Fetch a prebuilt interpreter — fast, but not sufficient by itself:
+      # pyve needs a version manager, not an interpreter on PATH.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.7'
+
+      # Install into ~/.pyenv — the path pyve initializes automatically in a
+      # non-interactive shell, so no extra wiring is needed. Set PYENV_ROOT
+      # here rather than in `env:`, which does not expand `~`.
+      - name: Install pyenv
+        run: |
+          echo "PYENV_ROOT=$HOME/.pyenv" >> "$GITHUB_ENV"
+          git clone --depth 1 https://github.com/pyenv/pyenv.git "$HOME/.pyenv"
+          echo "$HOME/.pyenv/bin" >> "$GITHUB_PATH"
+
+      # Register the interpreter instead of compiling one. pyenv lists any
+      # directory under versions/ — including a symlink — as installed.
+      - name: Register Python with pyenv
+        run: |
+          mkdir -p "$PYENV_ROOT/versions"
+          ln -s "$pythonLocation" "$PYENV_ROOT/versions/3.11.7"
+          pyenv rehash            # generate shims for the registered version
+          pyenv versions --bare   # → 3.11.7
+
+      - name: Install Pyve
+        run: |
+          git clone https://github.com/pointmatic/pyve.git /tmp/pyve
+          /tmp/pyve/pyve.sh self install
+
+      # Must match the registered version, or pyve pins its own default
+      # and pyenv builds that one from source — the cost we just avoided.
+      - name: Initialize environment
+        run: pyve init --python-version 3.11.7 --no-direnv
+
+      - name: Install dependencies
+        run: pyve run pip install -r requirements.txt
+
+      - name: Run tests
+        run: pyve run pytest tests/ -v
+
+      - name: Check environment
+        run: pyve check
+```
+
+`$pythonLocation` is set by `actions/setup-python` and points at the unpacked interpreter (e.g. `/opt/hostedtoolcache/Python/3.11.7/x64`). The symlinked directory must contain `bin/python`, since that is what pyve invokes to create the venv.
 
 ### Basic Micromamba Workflow
 
@@ -69,7 +173,7 @@ jobs:
       - name: Install Pyve
         run: |
           git clone https://github.com/pointmatic/pyve.git /tmp/pyve
-          /tmp/pyve/pyve.sh --install
+          /tmp/pyve/pyve.sh self install
       
       - name: Initialize environment
         run: |
@@ -125,7 +229,7 @@ jobs:
         run: |
           if [ ! -f ~/.local/bin/pyve ]; then
             git clone https://github.com/pointmatic/pyve.git /tmp/pyve
-            /tmp/pyve/pyve.sh --install
+            /tmp/pyve/pyve.sh self install
           fi
       
       - name: Setup environment
@@ -183,14 +287,14 @@ jobs:
       - name: Install Pyve
         run: |
           git clone https://github.com/pointmatic/pyve.git /tmp/pyve
-          /tmp/pyve/pyve.sh --install
+          /tmp/pyve/pyve.sh self install
       
       - name: Initialize environment
         run: |
           if [ "${{ matrix.backend }}" = "micromamba" ]; then
             pyve init --backend micromamba --auto-bootstrap --no-direnv --strict
           else
-            pyve init --backend venv --no-direnv
+            pyve init --backend venv --python-version 3.11.7 --no-direnv
           fi
       
       - name: Run tests
@@ -218,7 +322,7 @@ jobs:
       - name: Install Pyve
         run: |
           git clone https://github.com/pointmatic/pyve.git /tmp/pyve
-          /tmp/pyve/pyve.sh --install
+          /tmp/pyve/pyve.sh self install
       
       - name: Setup environment
         run: pyve init --backend micromamba --auto-bootstrap --no-direnv --strict
@@ -240,11 +344,14 @@ jobs:
 
 ### Basic Venv Pipeline
 
+The `python:` base image supplies the interpreter; pyenv is still required, because pyve pins through a version manager. Registering the image's own interpreter avoids compiling a second one — see [Prerequisites](#the-venv-backend-requires-a-python-version-manager).
+
 ```yaml
-image: ubuntu:latest
+image: python:3.11-slim
 
 variables:
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  PYENV_ROOT: "/root/.pyenv"
 
 cache:
   paths:
@@ -253,8 +360,16 @@ cache:
 
 before_script:
   - apt-get update && apt-get install -y git curl
+  # Required for the venv backend: a version manager pyve can query.
+  - git clone --depth 1 https://github.com/pyenv/pyenv.git "$PYENV_ROOT"
+  - export PATH="$PYENV_ROOT/bin:$PATH"
+  # Register the image's interpreter rather than building one.
+  - export PY_VERSION="$(python -c 'import platform; print(platform.python_version())')"
+  - mkdir -p "$PYENV_ROOT/versions"
+  - ln -sfn /usr/local "$PYENV_ROOT/versions/$PY_VERSION"
+  - pyenv rehash
   - git clone https://github.com/pointmatic/pyve.git /tmp/pyve
-  - /tmp/pyve/pyve.sh --install
+  - /tmp/pyve/pyve.sh self install
   - export PATH="$HOME/.local/bin:$PATH"
 
 stages:
@@ -265,7 +380,7 @@ stages:
 test:
   stage: test
   script:
-    - pyve init --no-direnv
+    - pyve init --python-version "$PY_VERSION" --no-direnv
     - pyve run pytest tests/ -v --cov
   artifacts:
     reports:
@@ -276,7 +391,7 @@ test:
 lint:
   stage: lint
   script:
-    - pyve init --no-direnv
+    - pyve init --python-version "$PY_VERSION" --no-direnv
     - pyve run black --check .
     - pyve run mypy src/
     - pyve run ruff check
@@ -298,7 +413,7 @@ cache:
 before_script:
   - apt-get update && apt-get install -y git curl
   - git clone https://github.com/pointmatic/pyve.git /tmp/pyve
-  - /tmp/pyve/pyve.sh --install
+  - /tmp/pyve/pyve.sh self install
   - export PATH="$HOME/.local/bin:$PATH"
 
 stages:
@@ -340,7 +455,7 @@ setup:
   script:
     - apt-get update && apt-get install -y git curl
     - git clone https://github.com/pointmatic/pyve.git /tmp/pyve
-    - /tmp/pyve/pyve.sh --install
+    - /tmp/pyve/pyve.sh self install
     - export PATH="$HOME/.local/bin:$PATH"
     - pyve init --backend micromamba --auto-bootstrap --no-direnv --strict
     - pyve check
@@ -418,9 +533,22 @@ RUN apt-get update && \
     apt-get install -y git curl && \
     rm -rf /var/lib/apt/lists/*
 
+# Install pyenv — required for the venv backend. The image already has an
+# interpreter, but pyve pins through a version manager, never through PATH.
+ENV PYENV_ROOT="/root/.pyenv"
+RUN git clone --depth 1 https://github.com/pyenv/pyenv.git "$PYENV_ROOT"
+ENV PATH="$PYENV_ROOT/bin:$PATH"
+
+# Register the image's own interpreter instead of compiling a second one.
+RUN PY_VERSION="$(python -c 'import platform; print(platform.python_version())')" && \
+    mkdir -p "$PYENV_ROOT/versions" && \
+    ln -sfn /usr/local "$PYENV_ROOT/versions/$PY_VERSION" && \
+    pyenv rehash && \
+    echo "$PY_VERSION" > /tmp/py-version
+
 # Install Pyve
 RUN git clone https://github.com/pointmatic/pyve.git /tmp/pyve && \
-    /tmp/pyve/pyve.sh --install && \
+    /tmp/pyve/pyve.sh self install && \
     rm -rf /tmp/pyve
 
 # Add Pyve to PATH
@@ -431,7 +559,7 @@ COPY requirements.txt .
 COPY . .
 
 # Initialize environment and install dependencies
-RUN pyve init --no-direnv && \
+RUN pyve init --python-version "$(cat /tmp/py-version)" --no-direnv && \
     pyve run pip install -r requirements.txt
 
 # Run application
@@ -452,7 +580,7 @@ RUN apt-get update && \
 
 # Install Pyve
 RUN git clone https://github.com/pointmatic/pyve.git /tmp/pyve && \
-    /tmp/pyve/pyve.sh --install && \
+    /tmp/pyve/pyve.sh self install && \
     rm -rf /tmp/pyve
 
 # Add Pyve to PATH
@@ -487,7 +615,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 RUN git clone https://github.com/pointmatic/pyve.git /tmp/pyve && \
-    /tmp/pyve/pyve.sh --install
+    /tmp/pyve/pyve.sh self install
 
 ENV PATH="/root/.local/bin:$PATH"
 
@@ -597,7 +725,7 @@ cache:
 # Cache Pyve installation
 RUN --mount=type=cache,target=/root/.cache/pip \
     git clone https://github.com/pointmatic/pyve.git /tmp/pyve && \
-    /tmp/pyve/pyve.sh --install
+    /tmp/pyve/pyve.sh self install
 
 # Cache environment creation
 RUN --mount=type=cache,target=/root/.pyve \
@@ -606,7 +734,22 @@ RUN --mount=type=cache,target=/root/.pyve \
 
 ## Best Practices
 
-### 1. Always Use `--no-direnv` in CI
+### 1. Install a Python Version Manager Before Pyve (venv backend)
+
+The venv backend requires `asdf` or `pyenv`; pyve does not fall back to a bare `python` on `PATH`. This step fails the job before any pyve command runs, so put it first — see [Prerequisites](#the-venv-backend-requires-a-python-version-manager).
+
+```yaml
+# asdf — note the plugin step; pyve rejects asdf without it
+- uses: asdf-vm/actions/setup@v3
+- run: asdf plugin add python
+
+# or pyenv — no plugin step needed, and can register a prebuilt interpreter
+- run: git clone --depth 1 https://github.com/pyenv/pyenv.git "$PYENV_ROOT"
+```
+
+The micromamba backend brings its own Python and needs neither.
+
+### 2. Always Use `--no-direnv` in CI
 
 Direnv is not needed in CI environments:
 
@@ -614,7 +757,7 @@ Direnv is not needed in CI environments:
 pyve init --no-direnv
 ```
 
-### 2. Use `--auto-bootstrap` for Micromamba
+### 3. Use `--auto-bootstrap` for Micromamba
 
 Skip interactive prompts in CI:
 
@@ -622,7 +765,7 @@ Skip interactive prompts in CI:
 pyve init --backend micromamba --auto-bootstrap
 ```
 
-### 3. Use `--strict` for Lock File Validation
+### 4. Use `--strict` for Lock File Validation
 
 Ensure reproducibility:
 
@@ -630,14 +773,14 @@ Ensure reproducibility:
 pyve init --backend micromamba --strict
 ```
 
-### 4. Cache Aggressively
+### 5. Cache Aggressively
 
 Cache everything that doesn't change often:
 - Micromamba binary
 - Python environments
 - Package caches
 
-### 5. Run `pyve check` for Verification
+### 6. Run `pyve check` for Verification
 
 Verify environment setup:
 
@@ -645,7 +788,7 @@ Verify environment setup:
 pyve check
 ```
 
-### 6. Use `pyve run` for All Commands
+### 7. Use `pyve run` for All Commands
 
 Consistent execution:
 
@@ -655,13 +798,13 @@ pyve run black .
 pyve run mypy src/
 ```
 
-### 7. Pin Lock Files
+### 8. Pin Lock Files
 
 Always use lock files for reproducibility:
 - `conda-lock.yml` for micromamba
 - `requirements.txt` (with hashes) for venv
 
-### 8. Test Both Backends
+### 9. Test Both Backends
 
 If your project supports both:
 
@@ -671,7 +814,7 @@ strategy:
     backend: [venv, micromamba]
 ```
 
-### 9. Use Matrix Builds
+### 10. Use Matrix Builds
 
 Test multiple Python versions:
 
@@ -681,7 +824,7 @@ strategy:
     python-version: ['3.10', '3.11', '3.12']
 ```
 
-### 10. Fail Fast
+### 11. Fail Fast
 
 Use `--strict` to catch issues early:
 
@@ -689,7 +832,7 @@ Use `--strict` to catch issues early:
 pyve init --strict
 ```
 
-### 11. Gate on Lock File Currency
+### 12. Gate on Lock File Currency
 
 Add a pre-build step that fails CI if `conda-lock.yml` is out of date with `environment.yml`. This catches `environment.yml` edits that weren't followed by `pyve lock`:
 
@@ -701,6 +844,29 @@ Add a pre-build step that fails CI if `conda-lock.yml` is out of date with `envi
 `pyve lock --check` uses mtime comparison only — it does not invoke `conda-lock` and does not require it to be installed. Exit 0 means current; exit 1 means stale or missing.
 
 ## Troubleshooting
+
+### No Python Version Manager Found
+
+**Problem:** `pyve init` fails with `No Python version manager found. Please install asdf (recommended) or pyenv` — often on a runner where `python --version` works fine.
+
+**Cause:** the venv backend needs a manager pyve can query, not an interpreter on `PATH`. `actions/setup-python` (or a distro `python3`) satisfies the shell but not pyve.
+
+**Solution:** install `asdf` or `pyenv` before `pyve init`. If you already fetched an interpreter, register it with pyenv rather than building a second one — see [Venv Workflow with pyenv](#venv-workflow-with-pyenv):
+
+```bash
+mkdir -p "$PYENV_ROOT/versions"
+ln -s "$pythonLocation" "$PYENV_ROOT/versions/3.11.7"
+```
+
+### asdf Found But Python Plugin Not Installed
+
+**Problem:** `asdf found but Python plugin not installed`, or `Failed to pin Python <version> via asdf`.
+
+**Solution:** pyve accepts asdf only when the python plugin is present. Add it in the same step that installs asdf:
+
+```bash
+asdf plugin add python
+```
 
 ### Micromamba Not Found
 
@@ -741,7 +907,7 @@ pyve lock   # detects platform automatically
 
 ```bash
 chmod +x /tmp/pyve/pyve.sh
-/tmp/pyve/pyve.sh --install
+/tmp/pyve/pyve.sh self install
 ```
 
 ### Environment Not Found
@@ -816,6 +982,12 @@ before_script:
 - name: Setup for venv
   if: matrix.backend == 'venv'
   run: asdf install python ${{ matrix.python-version }}
+
+# Pass the matrix version through to pyve — otherwise it pins its own
+# default and the matrix axis has no effect on the venv backend.
+- name: Initialize (venv)
+  if: matrix.backend == 'venv'
+  run: pyve init --python-version ${{ matrix.python-version }} --no-direnv
 ```
 
 ## Additional Resources
