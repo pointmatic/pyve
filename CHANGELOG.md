@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.2] - 2026-11-29
+
+**The documentation site deploys again.** CI configuration only — no change to pyve's behavior.
+
+### Fixed
+
+- **The docs deploy job failed on every run with `Aborted with 1 warnings in strict mode!`** (Story P.aq) — the site builds with `mkdocs build --strict` and the `git-revision-date-localized` plugin, and that plugin warns whenever GitHub Actions hands it a one-commit history, which is what `actions/checkout` does by default. Strict mode turned the warning into a failed build. The workflow now checks out full history (`fetch-depth: 0`), which also makes each page's "last updated" date reflect that page's own history rather than the date of the latest commit. A unit test pins the setting for as long as the plugin and `--strict` are both in use.
+
 ## [3.3.1] - 2026-08-22
 
 **The CI/CD guide told you to install pyve with a flag v3 rejects.** Documentation only — no behavior change.

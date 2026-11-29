@@ -127,7 +127,7 @@ pyve --version
 **Output:**
 
 ```
-pyve version 3.3.1
+pyve version 3.3.2
 ```
 
 ---

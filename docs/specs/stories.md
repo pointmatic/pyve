@@ -819,6 +819,38 @@ If pyve accepted an already-resolved interpreter for the venv backend — honori
 
 ---
 
+### Story P.aq: v3.3.2 Docs deploy fails under `mkdocs build --strict` — shallow checkout trips the git-revision-date plugin [Done]
+
+**Symptom.** The "Deploy MkDocs to GitHub Pages" job aborts at `mkdocs build --strict` with `Aborted with 1 warnings in strict mode!`. The only warning in the log is the `mkdocs_git_revision_date_localized_plugin` notice about a shallow git fetch depth — no broken link, no nav error, nothing wrong with the pages themselves.
+
+**Root cause.** Three settings that cannot coexist:
+
+- [mkdocs.yml](../../mkdocs.yml) enables `git-revision-date-localized`.
+- [deploy-docs.yml](../../.github/workflows/deploy-docs.yml) builds with `--strict`, which turns any WARNING into a non-zero exit.
+- The same workflow used `actions/checkout` with its default `fetch-depth: 1`. The plugin's CI check (`ci.py`) logs a WARNING when `GITHUB_ACTIONS` is set and the repository has exactly one commit — which is every default checkout.
+
+The warning is also substantively right: on a one-commit clone every page's "last updated" and "created" date collapses to the date of the latest commit, so the published dates were wrong whenever the build did get through.
+
+**Reproduction (verified, 2026-11-28).** Fresh venv with `mkdocs-material` 9.8.2 + `mkdocs-git-revision-date-localized-plugin` 1.7.2; `GITHUB_ACTIONS=true mkdocs build --strict` in a `git clone --depth 1` of this repo aborts with the same single warning; the identical command in a full clone exits 0.
+
+**Why tests didn't catch it.** The failure needs a shallow clone *and* the `GITHUB_ACTIONS` variable; a local `mkdocs build --strict` (the check P.ap ran) is neither, so it is clean. Nothing asserted on the workflow file.
+
+**Not established.** When this job last passed, and whether a plugin or mkdocs release changed the behavior, was not checked (no access to the Actions run history from the debugging session). The fix does not depend on the answer.
+
+**Tasks.**
+
+- [x] **Regression test (red first).** [tests/unit/test_docs_workflow_contract.bats](../../tests/unit/test_docs_workflow_contract.bats) asserts the `actions/checkout` step in `deploy-docs.yml` sets `fetch-depth: 0`, binding only while the plugin is enabled and the build is `--strict`. Failed before the fix, passes after.
+- [x] **Fix:** `fetch-depth: 0` on the checkout step in [deploy-docs.yml](../../.github/workflows/deploy-docs.yml), with a comment naming the plugin + `--strict` coupling.
+- [x] **Verify the effect, not the text:** the strict build passes in a full clone under `GITHUB_ACTIONS=true` and fails in a depth-1 clone.
+- [x] **Prevention scan:** no other workflow runs mkdocs (`test.yml`, `update-homebrew.yml` checked); full unit suite green.
+- [x] **Stage the release:** `VERSION` in [pyve.sh](../../pyve.sh) → `3.3.2`, CHANGELOG entry, version string in [usage.md](../site/usage.md).
+- [ ] **Confirm on the real runner** — the next push to `main` (or a manual `workflow_dispatch`) should build and deploy.
+- [ ] **Optional follow-up:** the log also carries the "Material for MkDocs reaches end of life on May 5, 2027" notice. It is not a strict-mode warning and does not fail the build today; migrating to Zensical is a separate decision.
+
+**Version:** v3.3.2 (patch) — developer decision, 2026-11-29. CI-workflow and test only; no pyve behavior change.
+
+---
+
 ## Future
 
 A parking lot of detailed candidate bodies. Each is assigned to a later subphase (P-3…P-5) — see the subphase roadmap above for the mapping. (Subphase P-2's candidates were pulled into its roster 2026-07-08; the tech-spec-table reconcile candidate remains parked as a doc-cleanup item.) When a subphase activates, its `plan_production_phase` session pulls its candidates from here and decomposes them into the working roster.
