@@ -58,10 +58,12 @@ pyve self uninstall
 
 ## Prerequisites
 
-For a **Python** project, Pyve requires one of the following version managers:
+For a **Python** project using the venv backend, Pyve requires one of the following version managers:
 
 - **asdf** with the python plugin
 - **pyenv**
+
+Pyve pins Python through a manager it can query — it does not fall back to a bare `python` on `PATH`, so an interpreter alone is not enough. (The micromamba backend brings its own Python and needs no version manager.) In CI this is the most common first failure; see [CI/CD Integration](ci-cd.md#the-venv-backend-requires-a-python-version-manager).
 
 For a **Node** project, Pyve resolves the runtime through any of **nvm**, **fnm**, **volta**, **asdf**, or a Homebrew/system Node.
 

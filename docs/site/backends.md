@@ -60,16 +60,19 @@ Every backend declares one of three **categories**, which determines its `init` 
 
 ### How venv Works
 
-1. Creates `.venv/` directory in project root
-2. Copies Python interpreter and pip
-3. Isolates site-packages from system Python
-4. Activates via `direnv` using Pyve's uniform `.envrc` template (see tech-spec.md), or via `pyve run` when direnv is unavailable
+1. Resolves the pinned Python through a version manager — **`asdf` or `pyenv` is required**; Pyve does not fall back to a bare `python` on `PATH`
+2. Creates `.venv/` directory in project root
+3. Copies Python interpreter and pip
+4. Isolates site-packages from system Python
+5. Activates via `direnv` using Pyve's uniform `.envrc` template (see tech-spec.md), or via `pyve run` when direnv is unavailable
+
+This is the venv backend's one external prerequisite, and the most common CI failure — see [CI/CD Integration](ci-cd.md#the-venv-backend-requires-a-python-version-manager). The micromamba backend has no equivalent requirement.
 
 ### venv Example
 
 ```bash
 # Initialize with venv
-pyve init 3.11
+pyve init --python-version 3.11
 
 # Install packages
 pip install requests flask pytest
@@ -385,7 +388,7 @@ pyve lock
 
 ```bash
 # Initialize
-pyve init 3.11
+pyve init --python-version 3.11
 
 # Install dependencies
 pip install django psycopg2-binary gunicorn
@@ -401,7 +404,7 @@ pip freeze > requirements.txt
 
 ```bash
 # Initialize
-pyve init 3.11 --backend micromamba
+pyve init --python-version 3.11 --backend micromamba
 
 # Install scientific stack
 micromamba install numpy pandas matplotlib jupyter scikit-learn -c conda-forge
@@ -504,7 +507,7 @@ When Pyve initializes a micromamba environment, it automatically generates
 
 **`.gitignore` behavior:** `.vscode/settings.json` is automatically added to `.gitignore` (it is machine-specific). `.vscode/extensions.json` is not ignored — it is conventionally committed.
 
-**Re-initialization:** The file is not overwritten on `pyve init --update`. It is regenerated on `pyve init --force`.
+**Re-initialization:** The file is not overwritten by the non-destructive `pyve update`. It is regenerated on `pyve init --force`.
 
 ## Troubleshooting
 
